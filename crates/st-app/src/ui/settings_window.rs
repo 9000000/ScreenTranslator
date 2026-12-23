@@ -193,6 +193,7 @@ impl SettingsWindowState {
                 if !self.focused_once {
                     self.focused_once = true;
                     vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    st_platform::win32_input::bring_window_to_front("ScreenTranslator Settings");
                 }
                 if vctx.input(|i| i.viewport().close_requested()) {
                     action = SettingsAction::Cancel;

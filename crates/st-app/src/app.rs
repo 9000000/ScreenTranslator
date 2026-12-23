@@ -130,6 +130,13 @@ impl ScreenTranslatorApp {
         let translator = Arc::new(TranslationService::new());
 
         let tray = TrayManager::new(ICON_IDLE, ICON_BUSY, ICON_SUCCESS, ICON_ERROR);
+        {
+            let wake_tray_ctx = ctx.clone();
+            tray.set_wake_callback(Arc::new(move || {
+                wake_tray_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                wake_tray_ctx.request_repaint();
+            }));
+        }
         let hotkeys = HotkeyManager::new();
 
         let (bg_tx, bg_rx) = unbounded();

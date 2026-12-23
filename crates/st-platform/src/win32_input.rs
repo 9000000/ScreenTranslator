@@ -34,7 +34,13 @@ mod win {
     extern "system" {
         pub fn GetAsyncKeyState(vkey: c_int) -> i16;
         pub fn GetCursorPos(lp_point: *mut POINT) -> i32;
+        pub fn FindWindowW(class_name: *const u16, window_name: *const u16) -> *mut core::ffi::c_void;
+        pub fn ShowWindow(hwnd: *mut core::ffi::c_void, cmd_show: c_int) -> i32;
+        pub fn SetForegroundWindow(hwnd: *mut core::ffi::c_void) -> i32;
+        pub fn BringWindowToTop(hwnd: *mut core::ffi::c_void) -> i32;
     }
+
+    pub const SW_RESTORE: c_int = 9;
 
     pub fn is_button_down(vk: c_int) -> bool {
         unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
@@ -112,5 +118,26 @@ pub fn poll_click_outside(popup_rects: &[Rect]) -> bool {
     {
         let _ = popup_rects;
         false
+    }
+}
+
+/// Brings a top-level window matching `title` to the foreground on Windows
+/// (useful when opening Settings from the background tray icon).
+pub fn bring_window_to_front(title: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let hwnd = win::FindWindowW(std::ptr::null(), wide.as_ptr());
+            if !hwnd.is_null() {
+                win::ShowWindow(hwnd, win::SW_RESTORE);
+                win::BringWindowToTop(hwnd);
+                win::SetForegroundWindow(hwnd);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = title;
     }
 }

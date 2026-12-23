@@ -242,7 +242,7 @@ extern "system" {
         y: c_int,
         reserved: c_int,
         hwnd: HWND,
-        rect: *const RECT,
+        rect: *const c_void,
     ) -> i32;
     fn DestroyMenu(menu: HMENU) -> i32;
 }
