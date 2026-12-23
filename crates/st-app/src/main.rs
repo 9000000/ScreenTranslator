@@ -33,6 +33,7 @@ fn parse_cli_command() -> Option<IpcCommand> {
             "--repeat" => return Some(IpcCommand::RepeatCapture),
             "--locked" => return Some(IpcCommand::CaptureLocked),
             "--settings" => return Some(IpcCommand::Settings),
+            "--quit" => return Some(IpcCommand::Quit),
             _ => {}
         }
     }
@@ -49,14 +50,14 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     };
 
-    // Keep the 1x1 off-screen root viewport `visible(true)` + transparent + click-through
-    // so Windows ALWAYS delivers WM_PAINT immediately on `request_repaint()` (fixing slow
-    // Settings open and delayed tray/hotkey handling on hidden windows).
+    // Keep the 1x1 root viewport on-screen at (0, 0) with 100% transparency (alpha=0)
+    // and mouse passthrough so it is completely invisible & non-interactive, while Windows
+    // ALWAYS delivers WM_PAINT immediately (note: -32000 is Windows' minimized sentinel!).
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ScreenTranslator")
             .with_inner_size([1.0, 1.0])
-            .with_position([-32000.0, -32000.0])
+            .with_position([0.0, 0.0])
             .with_decorations(false)
             .with_transparent(true)
             .with_mouse_passthrough(true)

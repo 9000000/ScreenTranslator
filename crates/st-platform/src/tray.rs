@@ -31,6 +31,7 @@ pub struct TrayManager {
     item_show_last: MenuItem,
     item_clipboard: MenuItem,
     item_settings: MenuItem,
+    _item_quit: MenuItem,
     icons: HashMap<TrayIconState, Icon>,
 }
 
@@ -109,6 +110,7 @@ impl TrayManager {
             item_show_last,
             item_clipboard,
             item_settings,
+            _item_quit: item_quit,
             icons,
         }
     }

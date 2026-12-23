@@ -154,13 +154,14 @@ impl ScreenTranslatorApp {
 
                     if has_event {
                         idle_ticks = 0;
+                        wake_ctx.request_repaint_of(egui::ViewportId::ROOT);
                         wake_ctx.request_repaint();
                     } else if timers_flag.load(Ordering::Relaxed) {
                         // Tick only ~2x/sec for toast expiration / snapshot TTL
                         idle_ticks += 1;
                         if idle_ticks >= 12 {
                             idle_ticks = 0;
-                            wake_ctx.request_repaint();
+                            wake_ctx.request_repaint_of(egui::ViewportId::ROOT);
                         }
                     } else {
                         idle_ticks = 0;
@@ -935,6 +936,10 @@ impl ScreenTranslatorApp {
 }
 
 impl eframe::App for ScreenTranslatorApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_external_events();
 
