@@ -1,0 +1,15 @@
+[package]
+name = "st-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+chrono.workspace = true
+directories.workspace = true
+image.workspace = true
+serde.workspace = true
+toml.workspace = true
+unicode-script.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

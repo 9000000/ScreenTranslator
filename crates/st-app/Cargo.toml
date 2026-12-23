@@ -1,0 +1,24 @@
+[package]
+name = "st-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "screen-translator"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+crossbeam-channel.workspace = true
+eframe.workspace = true
+egui.workspace = true
+image.workspace = true
+st-core = { path = "../st-core" }
+st-correct = { path = "../st-correct" }
+st-ocr = { path = "../st-ocr" }
+st-platform = { path = "../st-platform" }
+st-translate = { path = "../st-translate" }
+st-updater = { path = "../st-updater" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "st-ocr"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+image.workspace = true
+imageproc.workspace = true
+libloading.workspace = true
+st-core = { path = "../st-core" }
+sysinfo.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

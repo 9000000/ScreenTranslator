@@ -1,12 +1,6 @@
-# Compiled translations
-*.qm
-
-# Qt creator user settings
-*.user
-
+/target/
+/dist/
 *.exe
-distr/content/
-
-*.tar.gz
-__pycache__
-log.txt
+*.log
+settings.toml
+/assets/

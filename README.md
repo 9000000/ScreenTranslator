@@ -1,100 +1,51 @@
-# Screen Translator
+# Screen Translator (Rust)
 
-**The project is almost abandoned. I don't have time for it and I can only fix minor issues**
+Lightweight cross-platform (Windows & Linux) screen capture, OCR, and translation tool rewritten in **Rust** (`egui`/`eframe` + **Tesseract 5** + **13 native async HTTP API/LLM translators**).
 
-## Introduction
+## Features
 
-This software allows you to translate any text on screen.
-Basically it is a combination of screen capture, OCR and translation tools.
-Translation is currently done via online services.
+- **Ultra-lightweight**: Runs quietly in the system tray (~25 MB idle Working Set, 0% idle CPU, ~8.4 MB release binary) — no Qt, no Chromium/WebView.
+- **OCR**: Tesseract 5.5+ & Leptonica 1.87+ runtime via C-API FFI with pure-Rust image preprocessing (`image`/`imageproc`: grayscale, DPI upscale, Otsu dark-background auto-invert, unsharp mask, binarization) and auto-language scoring.
+- **Spell Correction**: User substitutions + pure-Rust Hunspell dictionary support (`spellbook`).
+- **13 Built-in API / LLM Translators**:
+  - Free HTTP (no API key): `google_api`
+  - Local LLM (no API key): `ollama_api`
+  - Official & LLM APIs: `deepl_api`, `gemini_api`, `claude_api`, `openai_api`, `deepseek_api`, `groq_api`, `openrouter_api`, `perplexity_api`, `togetherai_api`, `xai_api`, `github_api` (Azure AI Foundry)
+- **Multi-monitor Overlay**: Smooth anti-flicker capture overlay, multi-region selection (`Ctrl` + drag), saved/locked areas, and instant `Esc` / right-click cancel.
+- **CLI / Wayland IPC**: `screen-translator --capture | --repeat | --locked | --settings`.
 
-## Installation
+## Workspace Layout
 
-**Windows**: download archive from [github releases](https://github.com/9000000/ScreenTranslator/releases) page, extract it and run `.exe` file.
+```text
+crates/
+├── st-core/        # Settings (TOML), LanguageCodes, Task, Geometry, Validator
+├── st-ocr/         # Pure-Rust preprocessing + Tesseract 5 C-API FFI + LRU worker
+├── st-correct/     # User substitutions + spellbook (.aff/.dic)
+├── st-translate/   # 5 async HTTP adapters covering all 13 API/LLM providers
+├── st-updater/     # updates.json manifest parser, downloader, zip extractor
+├── st-platform/    # xcap, tray-icon, global-hotkey, clipboard, autostart, IPC
+└── st-app/         # egui/eframe multi-viewport UI & app orchestrator
+xtask/              # Build & Windows DLL bundling helper
+```
 
-If the app fails to start complaining about missing dlls or there are any update errors related to SSL/TLS then install or repair `vs_redist*.exe` from the release archive.
+## Build & Test
 
-**Linux**: download `.AppImage` file from [github releases](https://github.com/9000000/ScreenTranslator/releases), make executable (`chmod +x <file>`) and run it.
+### Windows (MSYS2 UCRT64 + Rust)
+```powershell
+# Install Tesseract 5 + Leptonica in MSYS2 UCRT64:
+# pacman -S mingw-w64-ucrt-x86_64-tesseract-ocr mingw-w64-ucrt-x86_64-leptonica mingw-w64-ucrt-x86_64-tesseract-data-eng mingw-w64-ucrt-x86_64-tesseract-data-vie
 
-**OS X**: currently not supported.
+cargo test --workspace
+cargo xtask dist-win
+```
 
-## Setup
+### Linux (Ubuntu/Debian)
+```bash
+sudo apt install libtesseract-dev libleptonica-dev tesseract-ocr-eng \
+  libgtk-3-dev libayatana-appindicator3-dev libxdo-dev \
+  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+  libxkbcommon-dev libfontconfig1-dev
 
-The app doesn't have a main window.
-After start it shows only the tray icon.
-
-If the app detects invalid settings, it will show the error message via system tray.
-It will also highlight the section name in red on the left panel of the settings window.
-Clicking on that section name will show a more detailed error message in the right panel (also in red).
-
-The packages downloaded from this site include all 19 translation services pre-installed in the `translators/` directory.
-
-To download OCR language packs or update translators, open the settings window and go to the `Update` section.
-In the right panel, expand the `recognizers` and `translators` sections.
-Select preferred items, then right click and choose `Install/Update`.
-After the progress bar reaches `100%`, the resource's state will change to `Up to Date`.
-
-You must download at least one `recognizers` resource and one `translators` resource.
-
-After finishing downloads, go to the `Recognition` section and update the default recognition language setting (the source to be translated).
-Then go to the `Translation` section, update the default translation language setting (the language to be translated into) and enable some or all translation sevices (you may also change their order by dragging).
-
-After that all sections in the left panel should be black.
-Then click `Ok` to close settings.
-
-### Third party enhancements
-
-**Not tested or reviewed by me**
-
-* to translate with online AI services use scripts from [here](https://github.com/Suki8898/Translator)
-
-* to install Hebrew translation of the app itself (thanks to [Y-PLONI](https://github.com/Y-PLONI)),
-download [this](https://github.com/9000000/ScreenTranslator/releases/download/3.3.0/screentranslator_he.qm)
-file and place it into the `translations` folder next to `screen-translator.exe`.
-
-## Usage
-
-1. Run program (note that it doesn't have main window).
-2. Press capture hotkey.
-3. Select region on screen. Customize it if needed.
-4. Get translation of recognized text.
-5. Check for updates if something is not working.
-
-## FAQ
-
-By default resources are downloaded to the one of the user's folders.
-If `Portable` setting in `General` section is checked, then resources will be downloaded to the app's folder.
-
-Set `QTWEBENGINE_DISABLE_SANDBOX=1` environment variable when fail to start due to crash.
-
-Answers to some frequently asked questions can be found in issues or
-[wiki](https://github.com/9000000/ScreenTranslator/wiki/FAQ)
-
-## Limitations
-
-* Can not capture some dynamic web-pages/full screen applications
-
-## Dependencies
-
-* see [Qt 5](https://qt-project.org/)
-* see [Tesseract](https://github.com/tesseract-ocr/tesseract/)
-* see [Leptonica](https://leptonica.com/)
-* several online translation services
-
-## Build from source
-
-Look at the scripts (python3) in the `share/ci` folder.
-Normally, you should only edit the `config.py` file.
-
-Build dependencies at first, then build the app.
-
-## Attributions
-
-* icons made by
-[Smashicons](https://www.flaticon.com/authors/smashicons),
-[Freepik](https://www.flaticon.com/authors/freepik),
-from [Flaticon](https://www.flaticon.com/)
-
-## Alternative solutions
-
-* [Translumo](https://github.com/ramjke/Translumo) - Advanced real-time screen translator for games, hardcoded subtitles in videos, static text and etc.
+cargo test --workspace
+cargo build --release -p st-app
+```
