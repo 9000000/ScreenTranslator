@@ -1,4 +1,4 @@
-use egui::{Color32, ColorImage, FontId, RichText, TextureHandle, ViewportCommand};
+use egui::{Color32, ColorImage, FontId, RichText, TextureHandle, Vec2, ViewportCommand};
 use image::RgbaImage;
 use st_core::{LanguageCodes, LanguageId, Rect, Settings, Task};
 use std::sync::Arc;
@@ -16,8 +16,9 @@ pub struct ResultPopupState {
     id: usize,
     task: Task,
     texture: Option<TextureHandle>,
-    primed: bool,
-    focused_once: bool,
+    /// Frame 0: measure exact laid-out height hidden; Frame 1: resize & show cleanly.
+    stage: u8,
+    measured_size: Vec2,
     ever_focused: bool,
     context_menu_open: bool,
     outer_rect_px: Rect,
@@ -25,18 +26,20 @@ pub struct ResultPopupState {
 
 impl ResultPopupState {
     pub fn new(id: usize, task: Task) -> Self {
+        let cap_w = task.captured.as_ref().map(|i| i.width() as i32).unwrap_or(280);
+        let cap_h = task.captured.as_ref().map(|i| i.height() as i32).unwrap_or(80);
         let initial_rect = Rect::new(
-            task.capture_point.x.max(16),
-            task.capture_point.y.max(16),
-            300,
-            140,
+            task.capture_point.x,
+            task.capture_point.y,
+            cap_w.max(120),
+            cap_h + 60,
         );
         Self {
             id,
             task,
             texture: None,
-            primed: false,
-            focused_once: false,
+            stage: 0,
+            measured_size: Vec2::new(cap_w.max(120) as f32, (cap_h + 60) as f32),
             ever_focused: false,
             context_menu_open: false,
             outer_rect_px: initial_rect,
@@ -54,38 +57,50 @@ impl ResultPopupState {
     pub fn show(&mut self, ctx: &egui::Context, settings: &Settings) -> Option<ResultAction> {
         let mut action: Option<ResultAction> = None;
 
-        let cap_w = self
+        // Convert physical capture coordinates & image dimensions to egui logical points
+        // so the captured image renders at exact 1:1 native pixel scale aligned over the source!
+        let ppp = ctx.pixels_per_point().max(1.0);
+        let cap_w_pt = self
             .task
             .captured
             .as_ref()
-            .map(|i| i.width() as f32)
+            .map(|i| i.width() as f32 / ppp)
             .unwrap_or(280.0);
-        let cap_h = self
+        let cap_h_pt = self
             .task
             .captured
             .as_ref()
-            .map(|i| i.height() as f32)
+            .map(|i| i.height() as f32 / ppp)
             .unwrap_or(80.0);
 
-        let est_w = cap_w.clamp(250.0, 680.0);
-        let text_lines = (self.task.corrected.len() + self.task.translated.len()) as f32 / 36.0;
-        let est_h = (if settings.show_captured { cap_h } else { 0.0 }
-            + (text_lines.max(2.0) * (settings.font_size as f32 + 6.0))
-            + 68.0)
-            .clamp(96.0, 620.0);
+        let border = 1.0_f32;
+        let pad_x = 6.0_f32;
+        let pad_y = 4.0_f32;
 
-        let pos_x = (self.task.capture_point.x as f32).max(16.0);
-        let pos_y = (self.task.capture_point.y as f32).max(16.0);
+        // Match original C++ ResultWidget: width is at least exact captured image width
+        // (no artificial 680px cap that shrinks wide captures!)
+        let target_w = cap_w_pt.max(180.0) + border * 2.0;
+        let init_h = if self.stage == 0 {
+            // Give generous temporary height on hidden measurement frame so text doesn't clip
+            (cap_h_pt + 400.0).max(240.0)
+        } else {
+            self.measured_size.y.max(40.0)
+        };
+
+        // Align top-left of captured image exactly with original capture point
+        let pos_x = (self.task.capture_point.x as f32 / ppp - border).max(0.0);
+        let pos_y = (self.task.capture_point.y as f32 / ppp - border).max(0.0);
 
         let vp_id = egui::ViewportId::from_hash_of(("st_result_popup", self.id, self.task.generation));
         let builder = egui::ViewportBuilder::default()
             .with_title("Translation Result")
             .with_decorations(false)
+            .with_resizable(false)
             .with_always_on_top()
             .with_taskbar(false)
-            .with_visible(self.primed)
+            .with_visible(self.stage >= 2)
             .with_position([pos_x, pos_y])
-            .with_inner_size([est_w, est_h]);
+            .with_inner_size([target_w, init_h]);
 
         let bg = Color32::from_rgb(
             settings.background_color[0],
@@ -100,37 +115,30 @@ impl ResultPopupState {
         let font_sz = settings.font_size as f32;
 
         ctx.show_viewport_immediate(vp_id, builder, |vctx, _class| {
-            let ppp = vctx.pixels_per_point().max(1.0);
+            let vppp = vctx.pixels_per_point().max(1.0);
             if let Some(or) = vctx.input(|i| i.viewport().outer_rect) {
                 self.outer_rect_px = Rect::new(
-                    (or.min.x * ppp).round() as i32,
-                    (or.min.y * ppp).round() as i32,
-                    (or.width() * ppp).round() as i32,
-                    (or.height() * ppp).round() as i32,
+                    (or.min.x * vppp).round() as i32,
+                    (or.min.y * vppp).round() as i32,
+                    (or.width() * vppp).round() as i32,
+                    (or.height() * vppp).round() as i32,
                 );
             } else {
                 self.outer_rect_px = Rect::new(
-                    (pos_x * ppp).round() as i32,
-                    (pos_y * ppp).round() as i32,
-                    (est_w * ppp).round() as i32,
-                    (est_h * ppp).round() as i32,
+                    (pos_x * vppp).round() as i32,
+                    (pos_y * vppp).round() as i32,
+                    (target_w * vppp).round() as i32,
+                    (init_h * vppp).round() as i32,
                 );
             }
 
-            if !self.primed {
-                self.primed = true;
-                vctx.request_repaint();
-            } else if !self.focused_once {
-                self.focused_once = true;
-                vctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                vctx.send_viewport_cmd(ViewportCommand::Focus);
-            }
-
-            let is_focused = vctx.input(|i| i.viewport().focused.unwrap_or(false));
-            if is_focused {
-                self.ever_focused = true;
-            } else if self.ever_focused && !self.context_menu_open {
-                action = Some(ResultAction::HideAll);
+            if self.stage >= 2 {
+                let is_focused = vctx.input(|i| i.viewport().focused.unwrap_or(false));
+                if is_focused {
+                    self.ever_focused = true;
+                } else if self.ever_focused && !self.context_menu_open {
+                    action = Some(ResultAction::HideAll);
+                }
             }
 
             if vctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -144,121 +152,121 @@ impl ResultPopupState {
                     self.texture = Some(vctx.load_texture(
                         format!("result_cap_{}", self.id),
                         color_img,
-                        egui::TextureOptions::LINEAR,
+                        egui::TextureOptions::NEAREST,
                     ));
                 }
             }
 
+            let mut content_h = 0.0_f32;
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
                         .fill(bg)
-                        .stroke(egui::Stroke::new(1.0_f32, Color32::from_gray(90)))
-                        .inner_margin(8.0),
+                        .stroke(egui::Stroke::new(border, Color32::from_gray(80)))
+                        .inner_margin(0.0),
                 )
                 .show(vctx, |ui| {
-                    // Compact top bar with Copy & Close buttons
-                    ui.horizontal(|ui| {
-                        if !self.task.used_translator.is_empty() {
-                            ui.label(
-                                RichText::new(&self.task.used_translator)
-                                    .color(fg.gamma_multiply(0.65))
-                                    .size(11.0),
-                            );
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    let inner = ui.vertical(|ui| {
+                        // 1. Captured image at exact 1:1 native pixel dimensions (no top bar offset!)
+                        if settings.show_captured {
+                            if let Some(ref tex) = self.texture {
+                                ui.image((tex.id(), Vec2::new(cap_w_pt, cap_h_pt)));
+                            }
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").on_hover_text("Close (Esc)").clicked() {
-                                action = Some(ResultAction::HideAll);
-                            }
-                            if ui.small_button("Copy").clicked() {
-                                action = Some(ResultAction::CopyText(self.task.clone()));
-                            }
-                        });
+
+                        // 2. Recognized & Translated text tightly fitted below image
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(pad_x as i8, pad_y as i8))
+                            .show(ui, |ui| {
+                                ui.set_width((target_w - border * 2.0 - pad_x * 2.0).max(80.0));
+                                ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
+                                ui.vertical_centered(|ui| {
+                                    let got_translation = !self.task.translated.is_empty();
+                                    if settings.show_recognized || !got_translation {
+                                        let rec_resp = ui.label(
+                                            RichText::new(&self.task.corrected)
+                                                .color(fg)
+                                                .font(FontId::proportional(font_sz)),
+                                        );
+                                        if self.task.recognized != self.task.corrected {
+                                            rec_resp.on_hover_text(format!(
+                                                "Without correction:\n{}",
+                                                self.task.recognized
+                                            ));
+                                        }
+                                    }
+
+                                    if got_translation {
+                                        if settings.show_recognized {
+                                            ui.separator();
+                                        }
+                                        let tr_resp = ui.label(
+                                            RichText::new(&self.task.translated)
+                                                .color(fg)
+                                                .font(FontId::proportional(font_sz)),
+                                        );
+                                        if !self.task.used_translator.is_empty() {
+                                            tr_resp.on_hover_text(format!(
+                                                "Translated by: {}",
+                                                self.task.used_translator
+                                            ));
+                                        }
+                                    }
+                                });
+                            });
                     });
 
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        let resp = ui
-                            .vertical_centered(|ui| {
-                                if settings.show_captured {
-                                    if let Some(ref tex) = self.texture {
-                                        let max_w = ui.available_width();
-                                        let sz = tex.size_vec2();
-                                        let scale = if sz.x > max_w && sz.x > 0.0 {
-                                            max_w / sz.x
-                                        } else {
-                                            1.0
-                                        };
-                                        ui.image((tex.id(), sz * scale));
-                                        ui.add_space(4.0);
-                                    }
-                                }
+                    content_h = inner.response.rect.height() + border * 2.0;
 
-                                let got_translation = !self.task.translated.is_empty();
-                                if settings.show_recognized || !got_translation {
-                                    let rec_resp = ui.label(
-                                        RichText::new(&self.task.corrected)
-                                            .color(fg)
-                                            .font(FontId::proportional(font_sz)),
-                                    );
-                                    if self.task.recognized != self.task.corrected {
-                                        rec_resp.on_hover_text(format!(
-                                            "Without correction:\n{}",
-                                            self.task.recognized
-                                        ));
-                                    }
-                                }
-
-                                if got_translation {
-                                    ui.separator();
-                                    let tr_resp = ui.label(
-                                        RichText::new(&self.task.translated)
-                                            .color(fg)
-                                            .strong()
-                                            .font(FontId::proportional(font_sz)),
-                                    );
-                                    if !self.task.used_translator.is_empty() {
-                                        tr_resp.on_hover_text(format!(
-                                            "Translated by: {}",
-                                            self.task.used_translator
-                                        ));
-                                    }
-                                }
-                            })
-                            .response;
-
-                        let menu_resp = resp.context_menu(|ui| {
-                            if ui.button("Copy text").clicked() {
-                                action = Some(ResultAction::CopyText(self.task.clone()));
+                    let menu_resp = inner.response.context_menu(|ui| {
+                        if ui.button("Copy text").clicked() {
+                            action = Some(ResultAction::CopyText(self.task.clone()));
+                            ui.close_menu();
+                        }
+                        if let Some(ref img) = self.task.captured {
+                            if ui.button("Copy image").clicked() {
+                                action = Some(ResultAction::CopyImage(img.clone()));
                                 ui.close_menu();
                             }
-                            if let Some(ref img) = self.task.captured {
-                                if ui.button("Copy image").clicked() {
-                                    action = Some(ResultAction::CopyImage(img.clone()));
-                                    ui.close_menu();
-                                }
-                            }
-                            if ui.button("Edit & Retranslate...").clicked() {
-                                action = Some(ResultAction::Edit(self.task.clone()));
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button("New capture").clicked() {
-                                action = Some(ResultAction::NewCapture);
-                                ui.close_menu();
-                            }
-                            if ui.button("Repeat capture").clicked() {
-                                action = Some(ResultAction::RepeatCapture);
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button("Close (Esc)").clicked() {
-                                action = Some(ResultAction::HideAll);
-                                ui.close_menu();
-                            }
-                        });
-                        self.context_menu_open = menu_resp.is_some();
+                        }
+                        if ui.button("Edit & Retranslate...").clicked() {
+                            action = Some(ResultAction::Edit(self.task.clone()));
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("New capture").clicked() {
+                            action = Some(ResultAction::NewCapture);
+                            ui.close_menu();
+                        }
+                        if ui.button("Repeat capture").clicked() {
+                            action = Some(ResultAction::RepeatCapture);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Close (Esc)").clicked() {
+                            action = Some(ResultAction::HideAll);
+                            ui.close_menu();
+                        }
                     });
+                    self.context_menu_open = menu_resp.is_some();
                 });
+
+            // 2-stage exact auto-fit & reveal:
+            // Stage 0 -> record exact measured height & resize while still hidden
+            // Stage 1 -> reveal & focus with exact tight dimensions (zero empty black void!)
+            if self.stage == 0 {
+                let exact_h = content_h.clamp(40.0, 900.0);
+                self.measured_size = Vec2::new(target_w, exact_h);
+                self.stage = 1;
+                vctx.send_viewport_cmd(ViewportCommand::InnerSize(self.measured_size));
+                vctx.request_repaint();
+            } else if self.stage == 1 {
+                self.stage = 2;
+                vctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                vctx.send_viewport_cmd(ViewportCommand::Focus);
+                vctx.request_repaint();
+            }
         });
 
         action

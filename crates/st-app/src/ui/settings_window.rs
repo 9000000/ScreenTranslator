@@ -78,6 +78,7 @@ pub struct SettingsWindowState {
     fetching_manifest: bool,
     download_progress: HashMap<String, f32>,
     update_filter: String,
+    focused_once: bool,
 }
 
 impl SettingsWindowState {
@@ -103,6 +104,7 @@ impl SettingsWindowState {
             fetching_manifest: false,
             download_progress: HashMap::new(),
             update_filter: String::new(),
+            focused_once: false,
         }
     }
 
@@ -188,6 +190,10 @@ impl SettingsWindowState {
                 .with_inner_size([780.0, 540.0])
                 .with_min_inner_size([640.0, 440.0]),
             |vctx, _class| {
+                if !self.focused_once {
+                    self.focused_once = true;
+                    vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
                 if vctx.input(|i| i.viewport().close_requested()) {
                     action = SettingsAction::Cancel;
                 }

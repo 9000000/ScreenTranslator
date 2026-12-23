@@ -113,6 +113,10 @@ impl TrayManager {
         }
     }
 
+    pub fn destroy(&mut self) {
+        self.tray = None;
+    }
+
     pub fn set_state(&self, state: TrayIconState, tooltip: &str) {
         if let Some(ref tray) = self.tray {
             if let Some(icon) = self.icons.get(&state).cloned() {

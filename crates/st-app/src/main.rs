@@ -49,13 +49,18 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     };
 
+    // Keep the 1x1 off-screen root viewport `visible(true)` + transparent + click-through
+    // so Windows ALWAYS delivers WM_PAINT immediately on `request_repaint()` (fixing slow
+    // Settings open and delayed tray/hotkey handling on hidden windows).
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ScreenTranslator")
             .with_inner_size([1.0, 1.0])
-            .with_position([-10000.0, -10000.0])
+            .with_position([-32000.0, -32000.0])
             .with_decorations(false)
-            .with_visible(false)
+            .with_transparent(true)
+            .with_mouse_passthrough(true)
+            .with_visible(true)
             .with_taskbar(false),
         ..Default::default()
     };

@@ -940,8 +940,11 @@ impl eframe::App for ScreenTranslatorApp {
 
         if self.should_quit {
             self.hotkeys.set_cancel_hotkey_enabled(false);
+            self.hotkeys.set_blocked(true);
+            win32_input::set_watching_popups(false);
+            self.tray.destroy();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
+            std::process::exit(0);
         }
 
         // Refresh tray icon once temporal status expires
