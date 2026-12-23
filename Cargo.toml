@@ -44,7 +44,7 @@ zip = { version = "2.2", default-features = false, features = ["deflate"] }
 # GUI & Platform
 arboard = { version = "3.4", features = ["image-data"] }
 auto-launch = "0.5"
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "persistence"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "persistence", "x11", "wayland"] }
 egui = "0.31"
 global-hotkey = "0.7"
 interprocess = "2.2"

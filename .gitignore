@@ -2,5 +2,6 @@
 /dist/
 *.exe
 *.log
+log*.txt
 settings.toml
 /assets/

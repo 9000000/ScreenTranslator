@@ -26,7 +26,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
+      - id: msys2
+        uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: true
@@ -35,5 +36,10 @@ jobs:
             mingw-w64-ucrt-x86_64-leptonica
             mingw-w64-ucrt-x86_64-tesseract-data-eng
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --workspace
-      - run: cargo build --release -p st-app
+      - shell: pwsh
+        run: |
+          $env:MSYS2_ROOT = "${{ steps.msys2.outputs.msys2-location }}"
+          $env:MSYSTEM_PREFIX = Join-Path $env:MSYS2_ROOT "ucrt64"
+          $env:PATH = "$env:MSYSTEM_PREFIX\bin;$env:PATH"
+          cargo test --workspace
+          cargo build --release -p st-app

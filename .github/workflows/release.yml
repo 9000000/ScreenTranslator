@@ -30,6 +30,7 @@ jobs:
           "clean=$clean" >> $env:GITHUB_OUTPUT
 
       - name: Setup MSYS2 UCRT64 (Tesseract 5 + Leptonica)
+        id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -46,10 +47,10 @@ jobs:
       - name: Test & Bundle Windows Portable
         shell: pwsh
         run: |
-          $msysRoot = (Get-Command bash).Source | Split-Path | Split-Path | Split-Path
-          $env:MSYS2_ROOT = $msysRoot
-          $env:MSYSTEM_PREFIX = Join-Path $msysRoot "ucrt64"
+          $env:MSYS2_ROOT = "${{ steps.msys2.outputs.msys2-location }}"
+          $env:MSYSTEM_PREFIX = Join-Path $env:MSYS2_ROOT "ucrt64"
           $env:PATH = "$env:MSYSTEM_PREFIX\bin;$env:PATH"
+          Write-Output "MSYSTEM_PREFIX=$env:MSYSTEM_PREFIX"
 
           cargo test --workspace
           cargo xtask dist-win

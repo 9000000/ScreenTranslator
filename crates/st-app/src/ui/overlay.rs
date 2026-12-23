@@ -40,6 +40,7 @@ pub struct OverlayState {
 }
 
 impl OverlayState {
+    #[allow(dead_code)]
     pub fn new(
         snapshot: ScreenSnapshot,
         locked_areas: Vec<CaptureArea>,
@@ -149,7 +150,7 @@ impl OverlayState {
                         let response = ui.allocate_rect(full_rect, Sense::click_and_drag());
                         let painter = ui.painter();
 
-                        // 1. Frozen desktop background (opaque)
+                        // 1. Frozen desktop background (1:1 opaque, no screen-dimming flash)
                         if let Some(ref tex) = self.textures[mon_idx] {
                             painter.image(
                                 tex.id(),
@@ -158,9 +159,6 @@ impl OverlayState {
                                 Color32::WHITE,
                             );
                         }
-
-                        // Gentle dim overlay so selection borders are easy to see
-                        painter.rect_filled(full_rect, 0.0, Color32::from_black_alpha(38));
 
                         let ctrl_held = vctx.input(|i| i.modifiers.ctrl);
                         let hover_pos = vctx.input(|i| i.pointer.hover_pos());

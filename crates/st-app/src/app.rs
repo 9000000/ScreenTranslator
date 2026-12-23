@@ -7,9 +7,15 @@ use eframe::egui;
 use st_core::{Generation, Point, Settings, SettingsValidator, Task};
 use st_correct::Corrector;
 use st_ocr::{OcrHandle, TesseractEngine};
+#[cfg(not(target_os = "windows"))]
+use st_platform::capture_all_monitors;
 use st_platform::{
     HotkeyAction, HotkeyManager, IpcCommand, ScreenSnapshot, SingleInstance, TrayAction,
-    TrayIconState, TrayManager, autostart, capture_all_monitors, clipboard, memory,
+    TrayIconState, TrayManager, autostart, clipboard, memory, win32_input,
+};
+#[cfg(target_os = "windows")]
+use st_platform::win32_overlay::{
+    self, NativeArea, NativeCapturedRegion, NativeOverlayOutcome, VirtualDesktopSnapshot,
 };
 use st_translate::{TranslationService, provider_requires_api_key};
 use st_updater::{
@@ -31,6 +37,8 @@ const SNAPSHOT_TTL_SECS: u64 = 60;
 
 pub enum BackgroundEvent {
     TaskCompleted(Task),
+    #[cfg(target_os = "windows")]
+    NativeOverlayFinished(Result<NativeOverlayOutcome, String>),
     ManifestFetched(Result<UpdateManifest, String>),
     DownloadProgress {
         component: String,
@@ -71,6 +79,12 @@ pub struct ScreenTranslatorApp {
     status_toast: Option<(String, bool, Instant)>,
     last_snapshot: Option<(ScreenSnapshot, Instant)>,
     locked_areas: Vec<CaptureArea>,
+    #[cfg(target_os = "windows")]
+    native_overlay_active: bool,
+    #[cfg(target_os = "windows")]
+    last_win32_snapshot: Option<(VirtualDesktopSnapshot, Instant)>,
+    #[cfg(target_os = "windows")]
+    native_locked_areas: Vec<NativeArea>,
     was_busy_ui: bool,
 
     // Sub-windows
@@ -175,6 +189,12 @@ impl ScreenTranslatorApp {
             status_toast: None,
             last_snapshot: None,
             locked_areas: Vec::new(),
+            #[cfg(target_os = "windows")]
+            native_overlay_active: false,
+            #[cfg(target_os = "windows")]
+            last_win32_snapshot: None,
+            #[cfg(target_os = "windows")]
+            native_locked_areas: Vec::new(),
             was_busy_ui: false,
             overlay: None,
             result_popups: Vec::new(),
@@ -248,6 +268,16 @@ impl ScreenTranslatorApp {
                     memory::trim_working_set();
                 }
             }
+            #[cfg(target_os = "windows")]
+            if !self.native_overlay_active {
+                if let Some((_, ts)) = &self.last_win32_snapshot {
+                    if now.duration_since(*ts).as_secs() >= SNAPSHOT_TTL_SECS {
+                        self.last_win32_snapshot = None;
+                        self.update_tray_state();
+                        memory::trim_working_set();
+                    }
+                }
+            }
         }
 
         let ui_open = self.overlay.is_some()
@@ -261,24 +291,50 @@ impl ScreenTranslatorApp {
         }
         self.was_busy_ui = ui_open;
 
+        #[cfg(target_os = "windows")]
+        let has_win_snap = self.last_win32_snapshot.is_some();
+        #[cfg(not(target_os = "windows"))]
+        let has_win_snap = false;
+
         let needs_timer = self.temporal_icon_until.is_some()
             || self.status_toast.is_some()
-            || self.last_snapshot.is_some();
+            || self.last_snapshot.is_some()
+            || has_win_snap;
         self.has_active_timers
             .store(needs_timer, Ordering::Relaxed);
     }
 
     fn update_tray_state(&mut self) {
-        let blocked = self.overlay.is_some() || self.settings_window.is_some();
+        #[cfg(target_os = "windows")]
+        let native_active = self.native_overlay_active;
+        #[cfg(not(target_os = "windows"))]
+        let native_active = false;
+
+        let blocked = self.overlay.is_some() || native_active || self.settings_window.is_some();
         self.hotkeys.set_blocked(blocked);
-        // Enable temporary global Escape ONLY while capture overlay or result popup is open
+        // Enable temporary global Escape ONLY while egui overlay or result popup is open
+        // (native Win32 GDI overlay handles WM_KEYDOWN VK_ESCAPE directly!)
         let esc_needed = self.overlay.is_some() || !self.result_popups.is_empty();
         self.hotkeys.set_cancel_hotkey_enabled(esc_needed);
 
-        self.tray.set_enabled_states(
-            blocked,
+        // Watch for outside mouse clicks while result popups are shown (and editor isn't open)
+        win32_input::set_watching_popups(!self.result_popups.is_empty() && self.result_editor.is_none());
+
+        #[cfg(target_os = "windows")]
+        let (can_repeat, can_locked) = (
+            self.last_win32_snapshot.is_some(),
+            !self.native_locked_areas.is_empty(),
+        );
+        #[cfg(not(target_os = "windows"))]
+        let (can_repeat, can_locked) = (
             self.last_snapshot.is_some(),
             !self.locked_areas.is_empty(),
+        );
+
+        self.tray.set_enabled_states(
+            blocked,
+            can_repeat,
+            can_locked,
             !self.last_tasks.is_empty(),
         );
 
@@ -314,25 +370,147 @@ impl ScreenTranslatorApp {
     }
 
     fn start_capture(&mut self, reuse_last_snapshot: bool) {
-        // Guard against re-entry / key repeat while overlay is already active
-        if self.overlay.is_some() {
+        #[cfg(target_os = "windows")]
+        {
+            if self.native_overlay_active {
+                return;
+            }
+            let had_popups = !self.result_popups.is_empty();
+            self.result_popups.clear();
+            let existing = if reuse_last_snapshot {
+                match self.last_win32_snapshot.as_ref() {
+                    Some((s, _)) => Some(s.clone()),
+                    None => return,
+                }
+            } else {
+                if had_popups {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                None
+            };
+
+            self.native_overlay_active = true;
+            self.update_tray_state();
+
+            let locked = self.native_locked_areas.clone();
+            let src_lang = self.settings.source_language.clone();
+            let tgt_lang = self.settings.target_language.clone();
+            let use_hunspell = self.settings.use_hunspell;
+            let tx = self.bg_tx.clone();
+            let ctx = self.ctx.clone();
+
+            std::thread::Builder::new()
+                .name("st-win32-overlay".into())
+                .spawn(move || {
+                    let res = win32_overlay::run_capture_overlay(
+                        existing,
+                        locked,
+                        src_lang,
+                        tgt_lang,
+                        use_hunspell,
+                    );
+                    let _ = tx.send(BackgroundEvent::NativeOverlayFinished(res));
+                    ctx.request_repaint();
+                })
+                .ok();
             return;
         }
 
-        let had_popups = !self.result_popups.is_empty();
-        self.result_popups.clear();
-
-        let snapshot = if reuse_last_snapshot {
-            match self.last_snapshot.as_ref() {
-                Some((s, _)) => s.clone(),
-                None => return,
+        #[cfg(not(target_os = "windows"))]
+        {
+            // Guard against re-entry / key repeat while overlay is already active
+            if self.overlay.is_some() {
+                return;
             }
-        } else {
-            // Only wait briefly if a visible popup needed time to disappear
+
+            let had_popups = !self.result_popups.is_empty();
+            self.result_popups.clear();
+
+            let snapshot = if reuse_last_snapshot {
+                match self.last_snapshot.as_ref() {
+                    Some((s, _)) => s.clone(),
+                    None => return,
+                }
+            } else {
+                // Only wait briefly if a visible popup needed time to disappear
+                if had_popups {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                match capture_all_monitors() {
+                    Ok(s) => {
+                        self.last_snapshot = Some((s.clone(), Instant::now()));
+                        s
+                    }
+                    Err(e) => {
+                        self.show_toast(format!("Screen capture failed: {e}"), true);
+                        return;
+                    }
+                }
+            };
+
+            let installed = TesseractEngine::available_language_ids(&self.settings.tessdata_path);
+            self.overlay = Some(OverlayState::new(
+                snapshot,
+                self.locked_areas.clone(),
+                &self.settings,
+                installed,
+            ));
+            self.update_tray_state();
+            self.ctx.request_repaint();
+        }
+    }
+
+    fn capture_locked(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            if self.native_locked_areas.is_empty() || self.native_overlay_active {
+                return;
+            }
+            let had_popups = !self.result_popups.is_empty();
+            self.result_popups.clear();
             if had_popups {
                 std::thread::sleep(Duration::from_millis(60));
             }
-            match capture_all_monitors() {
+            let snap = match win32_overlay::capture_virtual_desktop() {
+                Ok(s) => {
+                    self.last_win32_snapshot = Some((s.clone(), Instant::now()));
+                    s
+                }
+                Err(e) => {
+                    self.show_toast(format!("Screen capture failed: {e}"), true);
+                    return;
+                }
+            };
+            let mut regions = Vec::new();
+            for area in &self.native_locked_areas {
+                if let Some(img) = win32_overlay::crop_snapshot_rgba(&snap, area.local_rect) {
+                    regions.push(NativeCapturedRegion {
+                        global_origin: Point::new(
+                            snap.bounds.x + area.local_rect.x,
+                            snap.bounds.y + area.local_rect.y,
+                        ),
+                        image: Arc::new(img),
+                        source_language: area.source_language.clone(),
+                        target_language: area.target_language.clone(),
+                        use_hunspell: area.use_hunspell,
+                    });
+                }
+            }
+            self.submit_native_regions(regions);
+            return;
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            if self.locked_areas.is_empty() || self.overlay.is_some() {
+                return;
+            }
+            let had_popups = !self.result_popups.is_empty();
+            self.result_popups.clear();
+            if had_popups {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            let snapshot = match capture_all_monitors() {
                 Ok(s) => {
                     self.last_snapshot = Some((s.clone(), Instant::now()));
                     s
@@ -341,41 +519,40 @@ impl ScreenTranslatorApp {
                     self.show_toast(format!("Screen capture failed: {e}"), true);
                     return;
                 }
-            }
-        };
-
-        let installed = TesseractEngine::available_language_ids(&self.settings.tessdata_path);
-        self.overlay = Some(OverlayState::new(
-            snapshot,
-            self.locked_areas.clone(),
-            &self.settings,
-            installed,
-        ));
-        self.update_tray_state();
-        self.ctx.request_repaint();
+            };
+            let areas = self.locked_areas.clone();
+            self.submit_areas(&snapshot, &areas);
+        }
     }
 
-    fn capture_locked(&mut self) {
-        if self.locked_areas.is_empty() || self.overlay.is_some() {
+    #[cfg(target_os = "windows")]
+    fn submit_native_regions(&mut self, regions: Vec<NativeCapturedRegion>) {
+        if regions.is_empty() {
             return;
         }
-        let had_popups = !self.result_popups.is_empty();
+        self.generation += 1;
+        let gen = self.generation;
+        self.last_tasks.clear();
         self.result_popups.clear();
-        if had_popups {
-            std::thread::sleep(Duration::from_millis(60));
+
+        for reg in regions {
+            let task = Task {
+                generation: gen,
+                capture_point: reg.global_origin,
+                captured: Some(reg.image),
+                use_hunspell: reg.use_hunspell,
+                source_language: reg.source_language,
+                target_language: if self.settings.do_translation {
+                    reg.target_language
+                } else {
+                    String::new()
+                },
+                translators: self.settings.translators.clone(),
+                ..Default::default()
+            };
+            self.spawn_pipeline(task, 96.0, true);
         }
-        let snapshot = match capture_all_monitors() {
-            Ok(s) => {
-                self.last_snapshot = Some((s.clone(), Instant::now()));
-                s
-            }
-            Err(e) => {
-                self.show_toast(format!("Screen capture failed: {e}"), true);
-                return;
-            }
-        };
-        let areas = self.locked_areas.clone();
-        self.submit_areas(&snapshot, &areas);
+        self.update_tray_state();
     }
 
     fn submit_areas(&mut self, snapshot: &ScreenSnapshot, areas: &[CaptureArea]) {
@@ -567,6 +744,34 @@ impl ScreenTranslatorApp {
 
         while let Ok(ev) = self.bg_rx.try_recv() {
             match ev {
+                #[cfg(target_os = "windows")]
+                BackgroundEvent::NativeOverlayFinished(res) => {
+                    self.native_overlay_active = false;
+                    match res {
+                        Ok(NativeOverlayOutcome::Cancelled {
+                            locked_areas,
+                            snapshot,
+                        }) => {
+                            self.native_locked_areas = locked_areas;
+                            self.last_win32_snapshot = Some((snapshot, Instant::now()));
+                            self.update_tray_state();
+                            memory::trim_working_set();
+                        }
+                        Ok(NativeOverlayOutcome::Selected {
+                            regions,
+                            locked_areas,
+                            snapshot,
+                        }) => {
+                            self.native_locked_areas = locked_areas;
+                            self.last_win32_snapshot = Some((snapshot, Instant::now()));
+                            self.submit_native_regions(regions);
+                        }
+                        Err(e) => {
+                            self.show_toast(format!("Screen capture failed: {e}"), true);
+                            self.update_tray_state();
+                        }
+                    }
+                }
                 BackgroundEvent::TaskCompleted(task) => {
                     self.active_tasks = self.active_tasks.saturating_sub(1);
                     if !task.is_valid() {
@@ -770,6 +975,17 @@ impl eframe::App for ScreenTranslatorApp {
         for popup in &mut self.result_popups {
             if let Some(act) = popup.show(ctx, &self.settings) {
                 actions.push(act);
+            }
+        }
+        // Close result popups immediately if the user clicks anywhere outside them
+        if !self.result_popups.is_empty() && self.result_editor.is_none() {
+            let any_menu_open = self.result_popups.iter().any(|p| p.is_context_menu_open());
+            if !any_menu_open {
+                let rects: Vec<st_core::Rect> =
+                    self.result_popups.iter().map(|p| p.outer_rect_px()).collect();
+                if win32_input::poll_click_outside(&rects) {
+                    actions.push(ResultAction::HideAll);
+                }
             }
         }
         for act in actions {

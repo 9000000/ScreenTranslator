@@ -80,6 +80,11 @@ fn dist_windows() -> Result<()> {
             }
         }
         println!("Bundled {copied} Tesseract/Leptonica runtime DLLs from {} into {}", msys_bin.display(), dist_dir.display());
+        if copied == 0 {
+            bail!("No DLLs found in {}", msys_bin.display());
+        }
+    } else {
+        bail!("MSYS2 UCRT64 bin directory not found at {}", msys_bin.display());
     }
 
     // Copy pre-installed tessdata (eng, vie) for out-of-the-box portable testing

@@ -1,6 +1,6 @@
 use egui::{Color32, ColorImage, FontId, RichText, TextureHandle, ViewportCommand};
 use image::RgbaImage;
-use st_core::{LanguageCodes, LanguageId, Settings, Task};
+use st_core::{LanguageCodes, LanguageId, Rect, Settings, Task};
 use std::sync::Arc;
 
 pub enum ResultAction {
@@ -18,17 +18,37 @@ pub struct ResultPopupState {
     texture: Option<TextureHandle>,
     primed: bool,
     focused_once: bool,
+    ever_focused: bool,
+    context_menu_open: bool,
+    outer_rect_px: Rect,
 }
 
 impl ResultPopupState {
     pub fn new(id: usize, task: Task) -> Self {
+        let initial_rect = Rect::new(
+            task.capture_point.x.max(16),
+            task.capture_point.y.max(16),
+            300,
+            140,
+        );
         Self {
             id,
             task,
             texture: None,
             primed: false,
             focused_once: false,
+            ever_focused: false,
+            context_menu_open: false,
+            outer_rect_px: initial_rect,
         }
+    }
+
+    pub fn outer_rect_px(&self) -> Rect {
+        self.outer_rect_px
+    }
+
+    pub fn is_context_menu_open(&self) -> bool {
+        self.context_menu_open
     }
 
     pub fn show(&mut self, ctx: &egui::Context, settings: &Settings) -> Option<ResultAction> {
@@ -80,6 +100,23 @@ impl ResultPopupState {
         let font_sz = settings.font_size as f32;
 
         ctx.show_viewport_immediate(vp_id, builder, |vctx, _class| {
+            let ppp = vctx.pixels_per_point().max(1.0);
+            if let Some(or) = vctx.input(|i| i.viewport().outer_rect) {
+                self.outer_rect_px = Rect::new(
+                    (or.min.x * ppp).round() as i32,
+                    (or.min.y * ppp).round() as i32,
+                    (or.width() * ppp).round() as i32,
+                    (or.height() * ppp).round() as i32,
+                );
+            } else {
+                self.outer_rect_px = Rect::new(
+                    (pos_x * ppp).round() as i32,
+                    (pos_y * ppp).round() as i32,
+                    (est_w * ppp).round() as i32,
+                    (est_h * ppp).round() as i32,
+                );
+            }
+
             if !self.primed {
                 self.primed = true;
                 vctx.request_repaint();
@@ -87,6 +124,13 @@ impl ResultPopupState {
                 self.focused_once = true;
                 vctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 vctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+
+            let is_focused = vctx.input(|i| i.viewport().focused.unwrap_or(false));
+            if is_focused {
+                self.ever_focused = true;
+            } else if self.ever_focused && !self.context_menu_open {
+                action = Some(ResultAction::HideAll);
             }
 
             if vctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -182,7 +226,7 @@ impl ResultPopupState {
                             })
                             .response;
 
-                        resp.context_menu(|ui| {
+                        let menu_resp = resp.context_menu(|ui| {
                             if ui.button("Copy text").clicked() {
                                 action = Some(ResultAction::CopyText(self.task.clone()));
                                 ui.close_menu();
@@ -212,6 +256,7 @@ impl ResultPopupState {
                                 ui.close_menu();
                             }
                         });
+                        self.context_menu_open = menu_resp.is_some();
                     });
                 });
         });
