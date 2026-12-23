@@ -53,11 +53,24 @@ fn dist_windows() -> Result<()> {
     fs::create_dir_all(&dist_dir)?;
     fs::copy(&exe_src, dist_dir.join("screen-translator.exe"))?;
 
+    // Locate MSYS2 UCRT64 prefix (works both locally at C:\msys64\ucrt64 and in GitHub Actions)
+    let ucrt_prefix = env::var("MSYSTEM_PREFIX")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.join("bin").is_dir())
+        .or_else(|| {
+            env::var("MSYS2_ROOT")
+                .ok()
+                .map(|r| PathBuf::from(r).join("ucrt64"))
+                .filter(|p| p.join("bin").is_dir())
+        })
+        .unwrap_or_else(|| PathBuf::from(r"C:\msys64\ucrt64"));
+
     // Copy MSYS2 UCRT64 runtime DLLs needed by libtesseract-5.5.dll & libleptonica-6.dll
-    let msys_bin = Path::new(r"C:\msys64\ucrt64\bin");
+    let msys_bin = ucrt_prefix.join("bin");
     if msys_bin.is_dir() {
         let mut copied = 0usize;
-        for entry in fs::read_dir(msys_bin)?.flatten() {
+        for entry in fs::read_dir(&msys_bin)?.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("dll") {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
@@ -66,15 +79,15 @@ fn dist_windows() -> Result<()> {
                 }
             }
         }
-        println!("Bundled {copied} Tesseract/Leptonica runtime DLLs into {}", dist_dir.display());
+        println!("Bundled {copied} Tesseract/Leptonica runtime DLLs from {} into {}", msys_bin.display(), dist_dir.display());
     }
 
     // Copy pre-installed tessdata (eng, vie) for out-of-the-box portable testing
-    let msys_tessdata = Path::new(r"C:\msys64\ucrt64\share\tessdata");
+    let msys_tessdata = ucrt_prefix.join("share/tessdata");
     if msys_tessdata.is_dir() {
         let tess_dst = dist_dir.join("assets/tessdata");
         fs::create_dir_all(&tess_dst)?;
-        for entry in fs::read_dir(msys_tessdata)?.flatten() {
+        for entry in fs::read_dir(&msys_tessdata)?.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("traineddata") {
                 if let Some(name) = path.file_name() {
